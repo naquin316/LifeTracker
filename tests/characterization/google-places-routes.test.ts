@@ -82,7 +82,7 @@ describe("resolvePlace", () => {
       ],
     };
     geocode = { results: [{ formatted_address: "1 Main St", place_id: "g1", types: ["street_address"] }] };
-    expect(await places.resolvePlace({ ...HERE, accuracy: null, source: "gps_fix" })).toEqual({
+    expect(await places.resolvePlace({ ...HERE, accuracy: null, source: "gps_fix", stopped: true })).toEqual({
       name: "H-E-B",
       address: "1 Main St",
       placeId: "pid-H-E-B",
@@ -95,14 +95,14 @@ describe("resolvePlace", () => {
   it("a venue 41–70 m away is only 'guessed'", async () => {
     const { places } = await load("k");
     nearby = { results: [poi("Cafe", ["cafe"], 60)] };
-    const p = await places.resolvePlace({ ...HERE, accuracy: null, source: "gps_fix" });
+    const p = await places.resolvePlace({ ...HERE, accuracy: null, source: "gps_fix", stopped: true });
     expect(p).toMatchObject({ name: "Cafe", confidence: "guessed", address: "Cafe vicinity" });
   });
 
   it("no venue → street address; precise geocode types are 'real', others 'guessed'", async () => {
     const { places } = await load("k");
     geocode = { results: [{ formatted_address: "12 Oak St", place_id: "g2", types: ["premise"] }] };
-    expect(await places.resolvePlace({ ...HERE, accuracy: null, source: "gps_fix" })).toEqual({
+    expect(await places.resolvePlace({ ...HERE, accuracy: null, source: "gps_fix", stopped: true })).toEqual({
       name: null,
       address: "12 Oak St",
       placeId: "g2",
@@ -111,25 +111,74 @@ describe("resolvePlace", () => {
       alternatives: [],
     });
     geocode = { results: [{ formatted_address: "Austin, TX", place_id: "g3", types: ["locality"] }] };
-    const vague = await places.resolvePlace({ lat: 31, lon: -98, accuracy: null, source: "gps_fix" });
+    const vague = await places.resolvePlace({ lat: 31, lon: -98, accuracy: null, source: "gps_fix", stopped: true });
     expect(vague).toMatchObject({ address: "Austin, TX", confidence: "guessed" });
   });
 
   it("caches by ~11 m cell and downgrades synthesized positions to guessed", async () => {
     const { places } = await load("k");
     nearby = { results: [poi("H-E-B", ["supermarket"], 10)] };
-    await places.resolvePlace({ ...HERE, accuracy: null, source: "gps_fix" });
+    await places.resolvePlace({ ...HERE, accuracy: null, source: "gps_fix", stopped: true });
     const n = calls.length;
     const again = await places.resolvePlace({ lat: HERE.lat + 0.00001, lon: HERE.lon, accuracy: null, source: "predicted" });
     expect(calls.length).toBe(n); // served from cache.db
     expect(again).toMatchObject({ name: "H-E-B", confidence: "guessed", source: "predicted" });
   });
 
-  it("an empty answer is not cached, so it re-bills every time", async () => {
+  // The 2026-11 Google bill ($977): empty answers re-billed every poll, every
+  // move was a lookup, no daily cap. These pin each of those shut.
+  const STOP = { ...HERE, accuracy: null, source: "gps_fix" as const, stopped: true };
+
+  it("an empty answer is remembered, so it is paid for once", async () => {
     const { places } = await load("k");
-    expect(await places.resolvePlace({ ...HERE, accuracy: null, source: "gps_fix" })).toBeNull();
-    expect(await places.resolvePlace({ ...HERE, accuracy: null, source: "gps_fix" })).toBeNull();
-    expect(calls).toHaveLength(4); // nearby + geocode, twice
+    geocode = { status: "ZERO_RESULTS", results: [] };
+    nearby = { status: "ZERO_RESULTS", results: [] };
+    expect(await places.resolvePlace(STOP)).toBeNull();
+    expect(await places.resolvePlace(STOP)).toBeNull();
+    expect(calls).toHaveLength(2); // nearby + geocode, once
+  });
+
+  it("a moving or predicted position never pays, it only reads the cache", async () => {
+    const { places } = await load("k");
+    expect(await places.resolvePlace({ ...STOP, stopped: false })).toBeNull();
+    expect(await places.resolvePlace({ ...STOP, source: "predicted" })).toBeNull();
+    expect(await places.resolvePlace({ ...STOP, stopped: undefined })).toBeNull();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("a refused key is not remembered as empty, and is not retried within the hour", async () => {
+    const { places } = await load("k");
+    geocode = nearby = { status: "REQUEST_DENIED", results: [] };
+    expect(await places.resolvePlace(STOP)).toBeNull();
+    const n = calls.length;
+    expect(await places.resolvePlace(STOP)).toBeNull();
+    expect(calls.length).toBe(n); // the failure is held for an hour
+    geocode = { results: [{ formatted_address: "12 Oak St", place_id: "g2", types: ["premise"] }] };
+    nearby = { results: [] };
+    const elsewhere = { ...STOP, lat: 31 }; // a cell that never failed still works
+    expect(await places.resolvePlace(elsewhere)).toMatchObject({ address: "12 Oak St" });
+  });
+
+  it("refuses paid lookups past the daily cap and counts the refusals", async () => {
+    process.env.PLACE_LOOKUPS_PER_DAY = "3";
+    const { places } = await load("k");
+    geocode = { results: [{ formatted_address: "1 Main St", place_id: "g", types: ["premise"] }] };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (let i = 0; i < 5; i++) await places.resolvePlace({ ...STOP, lat: 30 + i * 0.01 });
+    expect(calls).toHaveLength(6); // 3 lookups x (nearby + geocode)
+    expect(places.placeUsage().today).toMatchObject({ lookups: 3, refused: 2 });
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+    delete process.env.PLACE_LOOKUPS_PER_DAY;
+  });
+
+  it("dwellAnchor says stopped only after 10 min within 80 m, and holds the first fix", async () => {
+    const { places } = await load("k");
+    const m = (s: number) => HERE.lat + (s / 10) * 0.00009;
+    expect(places.dwellAnchor("a", HERE.lat, HERE.lon, 0)).toBeNull();
+    expect(places.dwellAnchor("a", m(20), HERE.lon, 9 * MIN)).toBeNull();
+    expect(places.dwellAnchor("a", m(30), HERE.lon, 10 * MIN)).toEqual({ lat: HERE.lat, lon: HERE.lon });
+    expect(places.dwellAnchor("a", m(500), HERE.lon, 11 * MIN)).toBeNull(); // moved on: reset
   });
 
   it("without a server key returns null and never calls Google", async () => {

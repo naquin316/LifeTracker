@@ -25,5 +25,10 @@ export const GOOGLE_SERVER_KEY = process.env.GOOGLE_MAPS_SERVER_KEY ?? "";
 export const HA_BASE_URL = process.env.HA_BASE_URL ?? "";
 export const HA_TOKEN = process.env.HA_TOKEN ?? "";
 
+/** Paid place lookups (1 Nearby Search + 1 Geocoding each) allowed per UTC day.
+ *  Past it, resolvePlace refuses and logs; the map keeps working without names.
+ *  Google-side quota is 200/day per service (2026-12-03), so this trips first. */
+export const PLACE_LOOKUPS_PER_DAY = Number(process.env.PLACE_LOOKUPS_PER_DAY ?? 150);
+
 /** Longest window (seconds) /api/trip will reconstruct; each stay and move costs a Google call. */
 export const MAX_TRIP_SECONDS = 7 * 86400;

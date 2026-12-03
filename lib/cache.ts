@@ -55,18 +55,43 @@ export function cacheSet(ns: string, key: string, value: unknown): void {
 
 /**
  * Get-or-compute helper: returns the cached value if present, otherwise runs
- * `fn`, caches its result, and returns it. A null/undefined result is not
- * cached (so transient failures can be retried).
+ * `fn`, caches its result, and returns it. Empty results (null, undefined, [])
+ * are remembered too, for `emptyMaxAgeSec` (default: same as `maxAgeSec`):
+ * dropping them meant a spot with nothing there was paid for again on every
+ * poll (the 2026-11 Google bill). A throw from `fn` is not cached.
  */
 export async function cached<T>(
   ns: string,
   key: string,
   fn: () => Promise<T>,
   maxAgeSec?: number,
+  emptyMaxAgeSec: number | undefined = maxAgeSec,
 ): Promise<T> {
-  const hit = cacheGet<T>(ns, key, maxAgeSec);
-  if (hit !== null) return hit;
+  const row = getCacheDb()
+    .prepare(`SELECT v, created_at FROM kv WHERE ns = ? AND k = ?`)
+    .get(ns, key) as { v: string; created_at: number } | undefined;
+  if (row) {
+    let v: T | null = null;
+    try {
+      v = JSON.parse(row.v) as T;
+    } catch {}
+    const ttl = isEmpty(v) ? emptyMaxAgeSec : maxAgeSec;
+    const age = Math.floor(Date.now() / 1000) - row.created_at;
+    if (ttl == null || age <= ttl) return v as T;
+  }
   const value = await fn();
-  if (value !== null && value !== undefined) cacheSet(ns, key, value);
+  cacheSet(ns, key, value ?? null);
   return value;
+}
+
+function isEmpty(v: unknown): boolean {
+  return v == null || (Array.isArray(v) && v.length === 0);
+}
+
+/** Add `n` to a per-day counter (UTC date) and return the new total. */
+export function countToday(ns: string, n = 1, date = new Date()): number {
+  const day = date.toISOString().slice(0, 10);
+  const total = (cacheGet<number>(ns, day) ?? 0) + n;
+  cacheSet(ns, day, total);
+  return total;
 }

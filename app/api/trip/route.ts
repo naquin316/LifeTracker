@@ -55,6 +55,7 @@ export async function GET(req: NextRequest) {
             lon: s.lon,
             accuracy: null,
             source: "gps_fix",
+            stopped: true, // a stay is a stop by definition
           }),
         })),
       ),

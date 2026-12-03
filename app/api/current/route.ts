@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { buildCurrent } from "@/lib/current";
 import { getLiveLocations } from "@/lib/halive";
-import { resolvePlace } from "@/lib/places";
+import { dwellAnchor, resolvePlace } from "@/lib/places";
 import { predictIfStale } from "@/lib/predict";
 
 export const dynamic = "force-dynamic";
@@ -10,7 +10,9 @@ export const dynamic = "force-dynamic";
  * Current best-known position for every member.
  * - Live: read straight from HA (device_tracker.life360_*, ~5s fresh).
  * - Fallback (HA unreachable): latest DB fix, predicted when stale.
- * Every position is place-named via Google / geofences.
+ * Every position is place-named via geofences or the cache; a paid Google
+ * lookup only runs once a member has stayed put (dwellAnchor), never for a
+ * moving or predicted position. Four things poll this every 20-60 s.
  */
 export async function GET() {
   try {
@@ -23,12 +25,14 @@ export async function GET() {
         // If the latest fix is stale, try to predict where they are now.
         const predicted = loc.stale ? predictIfStale(loc.member, now) : null;
         const target = predicted ?? loc;
+        const anchor = predicted ? null : dwellAnchor(loc.member, loc.lat, loc.lon, now);
 
         const place = await resolvePlace({
-          lat: target.lat,
-          lon: target.lon,
+          lat: anchor?.lat ?? target.lat,
+          lon: anchor?.lon ?? target.lon,
           accuracy: null,
           source: target.source,
+          stopped: anchor !== null,
         });
         return { ...target, place };
       }),

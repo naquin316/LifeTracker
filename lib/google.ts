@@ -57,15 +57,26 @@ async function getJson(url: string): Promise<Record<string, unknown> | null> {
   }
 }
 
-/** Reverse-geocode a coordinate to a street address. */
+/** Throw unless Google answered (OK or ZERO_RESULTS). A refused key, an over-quota
+ *  day or a network error is a failure, never "nothing here": callers must not
+ *  remember it as an empty spot. */
+function answered(data: Record<string, unknown> | null, what: string): Record<string, unknown> {
+  const status = data?.status as string | undefined;
+  if (!data || (status && status !== "OK" && status !== "ZERO_RESULTS")) {
+    throw new Error(`${what} failed: ${status ?? "no response"}`);
+  }
+  return data;
+}
+
+/** Reverse-geocode a coordinate to a street address. Throws on failure (see answered). */
 export async function reverseGeocode(
   lat: number,
   lon: number,
 ): Promise<GeocodeResult | null> {
   if (!hasGoogleKey()) return null;
   const url = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lon}&key=${GOOGLE_SERVER_KEY}`;
-  const data = await getJson(url);
-  const results = data?.results as
+  const data = answered(await getJson(url), "geocode");
+  const results = data.results as
     | { formatted_address: string; place_id: string; types: string[] }[]
     | undefined;
   if (!results || results.length === 0) return null;
@@ -79,7 +90,7 @@ export async function reverseGeocode(
 
 /**
  * Nearby named places (businesses/POIs) around a coordinate, nearest first.
- * Used to name a dwell spot ("best guess of the location").
+ * Used to name a dwell spot ("best guess of the location"). Throws on failure.
  */
 export async function nearbyPlaces(
   lat: number,
@@ -93,8 +104,8 @@ export async function nearbyPlaces(
   const url =
     `https://maps.googleapis.com/maps/api/place/nearbysearch/json` +
     `?location=${lat},${lon}&radius=${radiusM}&key=${GOOGLE_SERVER_KEY}`;
-  const data = await getJson(url);
-  const results = data?.results as
+  const data = answered(await getJson(url), "nearby search");
+  const results = data.results as
     | {
         name: string;
         place_id: string;
