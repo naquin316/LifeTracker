@@ -2,7 +2,7 @@
 name: LifeTracker
 status: paused
 phase: building
-last_review: 2026-10-25
+last_review: 2026-12-03
 ---
 
 # LifeTracker
@@ -18,6 +18,7 @@ Private local Next.js Google-Maps family-location app over the Home Assistant Li
   trusting or editing it locally.
 
 ## Next
+- Gate G2 (Ryan): re-add Places + Geocoding to the Maps key, then release by bumping `lifetracker/config.yaml` (1.0.5). Google side now has 200/day quotas on both.
 - Merge `tb/cve-upgrades` (`next` 16.3.5 + CVE overrides) to main and release it as 1.0.4.
 - Releasing: bump `lifetracker/config.yaml`, push main, then HA → Settings → Apps → store ⋮ →
   Check for updates (Auto update is on; it picks up the new version from there).
@@ -32,6 +33,7 @@ Private local Next.js Google-Maps family-location app over the Home Assistant Li
 - Iterate on prediction/replay
 
 ## Done
+- 2026-12-03: cost fix for the $977 Google bill (commit d8db69f, pushed, NOT released; add-on still 1.0.4). `cached()` remembers empty answers; place lookups only at a dwell stop (80 m, 10 min), never for predicted positions; daily cap 150 paid lookups (`PLACE_LOOKUPS_PER_DAY`) with a log on refusal; failed lookups retried at most hourly; `GET /api/usage` reports the counter. 86 tests pass; live-tested with the key blocked (map healthy, lookups refused and logged). Real history says about 20 to 40 lookups a day.
 - `?member=<name>` opens the live map on that person, matched case-insensitively and applied once on the first load (`LiveMap.tsx`). The Home Hub's People row links here. Released v1.0.4 and checked live after the Rebuild: the link zooms to the person with their card open (2026-10-25)
 - Release 1 batch-tested and passed by Ryan (2026-10-24), live as add-on v1.0.3:
   - HOME-28: a geofence edit or delete with an empty, bad or out-of-range index is
